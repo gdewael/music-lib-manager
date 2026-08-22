@@ -1,0 +1,191 @@
+from __future__ import annotations
+
+import json
+import shutil
+import time
+from pathlib import Path
+
+from loguru import logger
+
+from ..config import Config
+from ..db import LibraryTrack, SourceItem
+from ..embeddings_db import store_embedding
+from .analyze import run_essentia, write_essentia_tags
+from .artwork import embed_artwork
+from .download import DownloadResult, copy_local_track, download_track, transcode_to_preferred
+from .fingerprint import fingerprint_file, find_duplicate
+from .organize import move_to_library
+from .playlists import update_source_playlist
+from .replaygain import run_replaygain
+from .tagger import clean_and_tag
+
+
+def _fetch_raw(item: SourceItem, staging_dir: Path, config: Config) -> DownloadResult | None:
+    """Get the item's audio into staging: copy for local_folder sources (original never
+    touched), download-with-retry for everything else. Returns None on failure — caller
+    is responsible for marking the item as errored."""
+    if item.source_id.split(":", 1)[0] == "local_folder":
+        try:
+            return copy_local_track(Path(item.url), staging_dir)
+        except Exception as e:
+            logger.error("Could not copy local file {}: {}", item.url, e)
+            item.status = "error"
+            item.error_msg = str(e)
+            item.save()
+            return None
+
+    for attempt in range(1, 4):
+        try:
+            return download_track(
+                item.url, staging_dir, config.download, title=item.title, uploader=item.uploader
+            )
+        except Exception as e:
+            if attempt < 3:
+                logger.warning("Download attempt {}/3 failed for {}: {}. Retrying in 15s...", attempt, item.url, e)
+                time.sleep(15)
+            else:
+                logger.error("Download failed after 3 attempts for {}: {}", item.url, e)
+                item.status = "error"
+                item.error_msg = str(e)
+                item.save()
+                return None
+    return None
+
+
+def process_item(item: SourceItem, config: Config) -> bool:
+    """Run the full pipeline for one queued item. Returns True on success."""
+    staging_dir = Path(config.staging_dir)
+    library_root = Path(config.library_root)
+
+    item.status = "downloading"
+    item.save()
+
+    result = _fetch_raw(item, staging_dir, config)
+    if result is None:
+        return False
+
+    item.status = "processing"
+    item.save()
+
+    try:
+        # --- Dedup (on raw file before transcoding) ---
+        fp, duration = fingerprint_file(result.raw_path)
+        matched = find_duplicate(fp, duration, config.dedup)
+
+        # local_folder items prime a placeholder LibraryTrack (file_path = original path,
+        # source_item = None) at discovery time, in LocalFolderSource.poll() — so this
+        # item's own fingerprint will match that placeholder almost exactly. That's not a
+        # real duplicate, it's this file settling into its final, processed row. Compare
+        # resolved paths rather than raw strings so this can't misfire on incidental
+        # formatting differences (trailing slash, symlink, etc.) between the two.
+        is_self_placeholder = (
+            matched is not None
+            and matched.source_item is None
+            and Path(matched.file_path).resolve() == Path(item.url).resolve()
+        )
+
+        if matched is not None and not is_self_placeholder:
+            _cleanup(result.raw_path.parent)
+            item.library_track = matched
+            item.status = "duplicate"
+            item.save()
+            update_source_playlist(item, config)
+            return False
+
+        track = matched if is_self_placeholder else None
+
+        # --- Essentia: tag raw file, get genre/mood/embedding back ---
+        essentia_result = run_essentia(result.raw_path, config.essentia)
+
+        # --- Transcode → preferred codec ---
+        result = transcode_to_preferred(result, config.download)
+
+        # --- Write Essentia tags explicitly (ffmpeg doesn't map ©gen reliably) ---
+        write_essentia_tags(result.audio_path, essentia_result.genre, essentia_result.mood)
+
+        # --- LLM tagger: clean artist/title, write text tags ---
+        artist, title = clean_and_tag(result.audio_path, result.info, config.llm)
+
+        # --- Cover art ---
+        if result.thumbnail_path:
+            embed_artwork(result.audio_path, result.thumbnail_path)
+
+        # --- Organize: move into the library ---
+        final_path = move_to_library(
+            result.audio_path,
+            library_root,
+            config.organize.mode,
+            artist,
+            title,
+        )
+
+        # --- ReplayGain on final library file ---
+        run_replaygain(final_path, config.replaygain)
+
+        # --- Embedding, for future nearest-neighbor search ---
+        if essentia_result.embedding is not None:
+            store_embedding(str(final_path), essentia_result.embedding)
+
+        # --- DB: settle the LibraryTrack row (reconcile the placeholder in place, or create) ---
+        if track is not None:
+            track.fingerprint = json.dumps(fp)
+            track.fingerprint_duration = duration
+            track.file_path = str(final_path)
+            track.artist = artist
+            track.title = title
+            track.source_item = item
+            track.save()
+        else:
+            track = LibraryTrack.create(
+                fingerprint=json.dumps(fp),
+                fingerprint_duration=duration,
+                file_path=str(final_path),
+                artist=artist,
+                title=title,
+                source_item=item,
+            )
+
+        _cleanup(result.raw_path.parent)
+
+        item.library_track = track
+        item.status = "done"
+        item.save()
+        update_source_playlist(item, config)
+        logger.info("Done: {} — {} → {}", artist, title, final_path.name)
+        return True
+
+    except Exception as e:
+        logger.exception("Processing failed for {}: {}", item.url, e)
+        item.status = "error"
+        item.error_msg = str(e)
+        item.save()
+        try:
+            _cleanup(result.raw_path.parent)
+        except Exception:
+            pass
+        return False
+
+
+def process_pending(config: Config) -> int:
+    """Process all queued items in order. Returns count successfully processed."""
+    queued = list(
+        SourceItem.select()
+        .where(SourceItem.status == "queued")
+        .order_by(SourceItem.created_at)
+    )
+    if not queued:
+        return 0
+
+    logger.info("Processing {} queued item(s)", len(queued))
+    successes = 0
+    for item in queued:
+        if process_item(item, config):
+            successes += 1
+    return successes
+
+
+def _cleanup(directory: Path) -> None:
+    try:
+        shutil.rmtree(directory)
+    except Exception as e:
+        logger.warning("Could not remove staging dir {}: {}", directory, e)

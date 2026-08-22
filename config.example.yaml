@@ -1,0 +1,61 @@
+library_root: /music/library
+staging_dir: /staging
+playlists_dir: /music/playlists
+
+sources:
+  - type: youtube_playlist
+    url: "https://www.youtube.com/playlist?list=PLxxx"
+    name: "My youtube playlist"
+    poll_interval_minutes: 60
+
+  - type: soundcloud_likes
+    url: "https://soundcloud.com/username/likes"
+    name: "My soundcloud likes"
+    poll_interval_minutes: 30
+
+  - type: soundcloud_playlist
+    url: "https://soundcloud.com/username/sets/my-set"
+    name: "Party music"
+    poll_interval_minutes: 120
+
+  - type: spotify_playlist
+    url: "https://open.spotify.com/playlist/xxx"
+    name: "Roadtrip music"
+    poll_interval_minutes: 120
+
+  - type: local_folder
+    url: "/external/my-library" # must match a bind mount you add — see the section below
+    name: "My existing library"
+    poll_interval_minutes: 1440
+
+download:
+  format: "bestaudio"
+  preferred_codec: "opus"    # "keep" to skip transcoding
+  max_filesize_mb: 200
+  preserve_lossless: false   # true = don't transcode local_folder FLAC/WAV/AIFF/WV/APE files
+
+dedup:
+  fingerprint_match_threshold: 0.85
+  duration_tolerance_seconds: 5.0
+
+essentia:
+  script_path: "/app/essentia/tag_music.py"   # baked into the mlm image, see Dockerfile
+  genre_count: 3
+  genre_threshold_pct: 15.0
+  mood_threshold_pct: 0.5
+  genre_format: "parent_child"
+
+llm:
+  model: "claude-haiku-4-5"
+
+artwork:
+  embed: true
+
+replaygain:
+  enabled: true
+
+organize:
+  mode: "flat"        # "flat" or "by_month"
+
+navidrome:
+  trigger_scan_after_ingest: true

@@ -1,0 +1,24 @@
+# Secrets / local config
+.env
+config.yaml
+
+# Runtime data
+.data/
+*.db
+*.db-shm
+*.db-wal
+staging/
+*cookies*.txt
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+build/
+dist/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+CLAUDE.md

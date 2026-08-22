@@ -1,0 +1,36 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "mlm"
+version = "0.1.0"
+requires-python = ">=3.11"
+dependencies = [
+    "yt-dlp",
+    "mutagen",
+    "anthropic",
+    "pydantic>=2",
+    "pydantic-settings>=2",
+    "peewee",
+    "apscheduler>=3,<4",
+    "httpx",
+    "pillow",
+    "loguru",
+    "pyyaml",
+    "spotdl",
+    "numpy",
+]
+
+[project.optional-dependencies]
+dev = ["pytest"]
+
+[project.scripts]
+mlm = "mlm.main:main"
+mlm-import = "mlm.importer:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/mlm"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

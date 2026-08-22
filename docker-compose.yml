@@ -1,0 +1,45 @@
+services:
+  mlm:
+    build:
+      context: .
+    volumes:
+      - ${MUSIC_ROOT:?Set MUSIC_ROOT in .env}:/music
+      - ${STAGING_DIR:-./staging}:/staging
+      - ./config.yaml:/config.yaml:ro
+      - mlm-db:/data
+      # Define mounts for any local_folder sources you want to include in the library.
+      # - /path/on/host/to/your/library:/external/my-library:ro
+    environment:
+      - CONFIG_PATH=/config.yaml
+      - DB_PATH=/data/mlm.db
+      - EMBEDDINGS_DB_PATH=/music/embeddings.db
+      - NAVIDROME_URL=${NAVIDROME_URL:-http://navidrome:4533}
+      - NAVIDROME_USERNAME=${NAVIDROME_USERNAME:-admin}
+      - NAVIDROME_PASSWORD=${NAVIDROME_PASSWORD:-}
+      - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:?Set ANTHROPIC_API_KEY in .env}
+      - LOG_LEVEL=${LOG_LEVEL:-INFO}
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+    restart: unless-stopped
+
+  navidrome:
+    image: deluan/navidrome:latest
+    ports:
+      - "${NAVIDROME_PORT:-4533}:4533"
+    volumes:
+      - navidrome-data:/data
+      - ${MUSIC_ROOT:?Set MUSIC_ROOT in .env}/library:/music/library:ro
+      - ${MUSIC_ROOT:?Set MUSIC_ROOT in .env}/playlists:/music/playlists:ro
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+    restart: unless-stopped
+
+volumes:
+  mlm-db:
+  navidrome-data:
