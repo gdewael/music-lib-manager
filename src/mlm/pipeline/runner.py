@@ -84,7 +84,10 @@ def process_item(item: SourceItem, config: Config) -> bool:
             and Path(matched.file_path).resolve() == Path(item.url).resolve()
         )
 
-        if matched is not None and not is_self_placeholder:
+        if matched is not None and is_self_placeholder:
+            logger.debug("Self-placeholder resolved: {}", item.url)
+        elif matched is not None:
+            logger.info("Duplicate of {}: {}", matched.file_path, item.url)
             _cleanup(result.raw_path.parent)
             item.library_track = matched
             item.status = "duplicate"
@@ -167,21 +170,23 @@ def process_item(item: SourceItem, config: Config) -> bool:
 
 
 def process_pending(config: Config) -> int:
-    """Process all queued items in order. Returns count successfully processed."""
-    queued = list(
-        SourceItem.select()
-        .where(SourceItem.status == "queued")
-        .order_by(SourceItem.created_at)
-    )
-    if not queued:
-        return 0
-
-    logger.info("Processing {} queued item(s)", len(queued))
+    """Process all queued items in order, re-querying after each batch so items queued by a
+    concurrently-running poll (which lost the race for _worker_lock) aren't stranded until
+    that source's next scheduled poll. Returns count successfully processed."""
     successes = 0
-    for item in queued:
-        if process_item(item, config):
-            successes += 1
-    return successes
+    while True:
+        queued = list(
+            SourceItem.select()
+            .where(SourceItem.status == "queued")
+            .order_by(SourceItem.created_at)
+        )
+        if not queued:
+            return successes
+
+        logger.info("Processing {} queued item(s)", len(queued))
+        for item in queued:
+            if process_item(item, config):
+                successes += 1
 
 
 def _cleanup(directory: Path) -> None:

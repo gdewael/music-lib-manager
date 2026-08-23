@@ -45,7 +45,7 @@ class YtDlpSource(BaseSource):
                 SourceTrack(
                     url=url,
                     source_id=self.source_id,
-                    title=entry.get("title", ""),
+                    title=entry.get("title") or "",
                     uploader=entry.get("uploader", "") or entry.get("channel", ""),
                 )
             )

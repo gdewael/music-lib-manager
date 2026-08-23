@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import difflib
 import hashlib
 import json
+import re
 import shutil
 import subprocess
 from dataclasses import dataclass
@@ -20,6 +22,12 @@ from .tags import get_tag_value
 # download output (hence .webm/.mp4), not "is this a valid pre-existing library file".
 _AUDIO_EXTS = {".opus", ".mp3", ".m4a", ".ogg", ".webm", ".flac", ".wav", ".mp4"}
 _THUMB_EXTS = {".jpg", ".jpeg", ".png", ".webp"}
+
+# Below this, the best-scoring YouTube search result doesn't look like the requested track at
+# all (e.g. a same-artist but different song) — refuse to download it rather than silently
+# mistagging whatever came back highest-ranked.
+_MIN_SEARCH_MATCH_SIMILARITY = 0.3
+_WEAK_SEARCH_MATCH_SIMILARITY = 0.6
 
 
 @dataclass
@@ -105,10 +113,24 @@ def _search_and_download(
     Resolve (uploader, title) to a concrete YouTube video and download it. The caller's
     title/uploader are already-verified (from SoundCloud/Spotify metadata) — overwrite
     the matched video's own info with them rather than trusting it, since search results
-    are frequently mistitled reposts (see _resolve_search_url).
+    are frequently mistitled reposts. But only after confirming the *audio* we're about to
+    grab plausibly matches — a "- Topic" channel result that's some other song by the same
+    artist would otherwise get force-labeled with the wrong title (see _resolve_search_url).
     """
     query = f"{uploader} {title}".strip() if uploader else title
-    resolved_url = _resolve_search_url(query) or f"ytsearch1:{query}"
+    resolved = _resolve_search_url(query)
+    if resolved is None:
+        raise RuntimeError(f"No YouTube search results for: {query!r}")
+
+    resolved_url, similarity = resolved
+    if similarity < _MIN_SEARCH_MATCH_SIMILARITY:
+        raise RuntimeError(
+            f"Best YouTube match for {query!r} doesn't look like the requested track "
+            f"(title similarity={similarity:.2f}) — refusing to download a likely-wrong song"
+        )
+    if similarity < _WEAK_SEARCH_MATCH_SIMILARITY:
+        logger.warning("Weak YouTube search match for {!r} (similarity={:.2f})", query, similarity)
+
     result = _download(resolved_url, track_dir, config)
     if title:
         result.info["title"] = title
@@ -117,13 +139,27 @@ def _search_and_download(
     return result
 
 
-def _resolve_search_url(query: str) -> str | None:
+def _normalize_for_match(s: str) -> str:
+    return re.sub(r"[^a-z0-9]+", " ", s.lower()).strip()
+
+
+def _title_similarity(query: str, candidate_title: str) -> float:
+    return difflib.SequenceMatcher(
+        None, _normalize_for_match(query), _normalize_for_match(candidate_title)
+    ).ratio()
+
+
+def _resolve_search_url(query: str) -> tuple[str, float] | None:
     """
     Resolve `query` to a concrete YouTube video URL. Search ranking is noisy — the top hit
-    can be a mistitled reupload — so we look at the top few results and prefer a YouTube
-    Music "<Artist> - Topic" auto-channel upload when one is present: those have clean,
-    deterministic artist/track metadata (see _initial_tags) instead of relying on parsing
-    an arbitrary uploader's title text.
+    can be a mistitled reupload, or worse, a different song entirely by the same artist — so
+    every one of the top 5 results is scored against `query` by title similarity, and the
+    best-matching one wins. A YouTube Music "<Artist> - Topic" auto-channel upload only
+    breaks ties among near-equally-good matches now (clean, deterministic metadata, see
+    _initial_tags) — it no longer wins outright just for being a Topic upload, which is what
+    previously let a same-artist-wrong-song Topic result through unchecked.
+
+    Returns (url, similarity) so the caller can decide whether to trust a weak match.
     """
     try:
         opts = {
@@ -137,12 +173,18 @@ def _resolve_search_url(query: str) -> str | None:
             entries = [e for e in (info.get("entries") or []) if e]
             if not entries:
                 return None
+
+            scored = [(e, _title_similarity(query, e.get("title") or "")) for e in entries]
+            best_score = max(s for _, s in scored)
+            # Prefer a Topic upload only among near-best matches, not unconditionally.
+            near_best = [e for e, s in scored if s >= best_score - 0.05]
             topic_entry = next(
-                (e for e in entries if (e.get("uploader") or e.get("channel") or "").endswith(" - Topic")),
+                (e for e in near_best if (e.get("uploader") or e.get("channel") or "").endswith(" - Topic")),
                 None,
             )
-            best = topic_entry or entries[0]
-            return best.get("url") or best.get("webpage_url")
+            best_entry = topic_entry or near_best[0]
+            url = best_entry.get("url") or best_entry.get("webpage_url")
+            return (url, best_score) if url else None
     except Exception as e:
         logger.debug("YouTube search resolve failed for {!r}: {}", query, e)
         return None

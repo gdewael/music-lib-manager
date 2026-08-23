@@ -4,8 +4,6 @@ import json
 import subprocess
 from pathlib import Path
 
-from loguru import logger
-
 from ..config import DedupConfig
 from ..db import LibraryTrack
 
@@ -54,8 +52,5 @@ def find_duplicate(fingerprint: list[int], duration: float, config: DedupConfig)
         stored = json.loads(track.fingerprint)
         sim = _similarity(fingerprint, stored)
         if sim >= config.fingerprint_match_threshold:
-            logger.info(
-                "Duplicate of {} (similarity={:.3f})", track.file_path, sim
-            )
             return track
     return None

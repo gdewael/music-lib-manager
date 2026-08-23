@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import shutil
 from datetime import datetime
 from pathlib import Path
 
@@ -40,5 +41,5 @@ def move_to_library(
         now = datetime.now()
     dest = _destination(library_root, mode, artist, title, src.suffix, now)
     dest.parent.mkdir(parents=True, exist_ok=True)
-    src.rename(dest)
+    shutil.move(str(src), str(dest))
     return dest
