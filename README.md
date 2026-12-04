@@ -1,5 +1,7 @@
 # music-lib-manager (mlm)
 
+![music-lib-manager](docs/banner.png)
+
 Builds a self-hosted music library from YouTube, SoundCloud and Spotify playlists and local folders.
 It polls each source, downloads (or copies) new tracks, dedupes them by audio fingerprint, and tags them: genre/mood via Essentia, clean artist/title via Claude.
 The library is served by [Navidrome](https://www.navidrome.org/), with one playlist per source.
@@ -68,6 +70,8 @@ Then set that source's `url` to the container path, `/external/my-library`. Exis
 ## Web UI
 
 `http://<host>:8090`
+
+![Music map in the web UI](docs/map_example.png)
 
 - **Music map**: every song placed by audio similarity (UMAP of its Essentia embedding), coloured by genre. Click a song to play it, see similar songs, or fix it.
 - **Library**: search and play tracks; replace a wrongly downloaded song from a URL (in place, so Navidrome keeps stars, play counts and playlists); edit tags; delete tracks; retry failed downloads.
