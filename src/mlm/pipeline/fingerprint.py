@@ -2,22 +2,58 @@ from __future__ import annotations
 
 import json
 import subprocess
+import tempfile
 from pathlib import Path
 
 from ..config import DedupConfig
 from ..db import LibraryTrack
 
 
-def fingerprint_file(path: Path) -> tuple[list[int], float]:
-    """Run fpcalc and return (raw_int_fingerprint, duration_seconds)."""
+def _run_fpcalc(path: Path) -> tuple[list[int], float]:
     result = subprocess.run(
         ["fpcalc", "-json", "-raw", "-length", "120", str(path)],
         capture_output=True,
         text=True,
-        check=True,
     )
+    if result.returncode != 0:
+        # subprocess.CalledProcessError's default str() drops stderr, which is where
+        # fpcalc/ffmpeg actually explains the decode failure — surface it explicitly so
+        # callers logging the exception get something actionable.
+        raise RuntimeError(
+            f"fpcalc exit {result.returncode}: {result.stderr.strip() or '(no stderr output)'}"
+        )
     data = json.loads(result.stdout)
     return data["fingerprint"], data["duration"]
+
+
+def fingerprint_file(path: Path) -> tuple[list[int], float]:
+    """Run fpcalc and return (raw_int_fingerprint, duration_seconds).
+
+    Some MP3s trip ffmpeg's generic container auto-probe (which fpcalc's libavformat
+    decoding is built on) into misdetecting them as an MPEG Program Stream — byte
+    sequences elsewhere in the raw MP3 data coincidentally match MPEG-PS packet start
+    codes, even though the MP3 elementary stream itself is intact and plays fine
+    everywhere else. Forcing the mp3 demuxer (`ffmpeg -f mp3`) instead of auto-probing
+    sidesteps the misdetection, so on a failed .mp3 fingerprint attempt, fully decode
+    through that once into a temp WAV and retry before giving up. Must be a real decode
+    (`-c copy` packet-copy isn't enough — verified by hand that copy still fails on an
+    affected file while decoding all the way through, the way any player does, succeeds)
+    and WAV sidesteps re-encoding into another ambiguity-prone MP3 container.
+    """
+    try:
+        return _run_fpcalc(path)
+    except RuntimeError:
+        if path.suffix.lower() != ".mp3":
+            raise
+        with tempfile.NamedTemporaryFile(suffix=".wav") as tmp:
+            remux = subprocess.run(
+                ["ffmpeg", "-y", "-f", "mp3", "-i", str(path), tmp.name],
+                capture_output=True,
+                text=True,
+            )
+            if remux.returncode != 0:
+                raise
+            return _run_fpcalc(Path(tmp.name))
 
 
 def _similarity(fp1: list[int], fp2: list[int]) -> float:

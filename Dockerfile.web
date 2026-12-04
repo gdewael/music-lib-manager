@@ -1,0 +1,24 @@
+# Lightweight image for the mlm web UI (`web` service in docker-compose.yml).
+# No Essentia/TensorFlow, ffmpeg, yt-dlp or Anthropic SDK: anything that needs the heavy
+# pipeline is queued for the mlm worker instead. umap-learn (+numba, scikit-learn) is only
+# imported by the short-lived map subprocess, never by the server process itself.
+FROM python:3.12-slim-trixie
+
+COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
+
+WORKDIR /app
+RUN uv pip install --system --no-cache \
+        fastapi "uvicorn>=0.30" peewee "pydantic>=2" pyyaml mutagen numpy httpx loguru \
+        umap-learn
+
+COPY pyproject.toml .
+COPY src src
+# --no-deps: the mlm package's own dependency list is the worker's (yt-dlp, spotdl, anthropic…)
+RUN uv pip install --system --no-cache --no-deps .
+
+ENV PYTHONUNBUFFERED=1 \
+    NUMBA_CACHE_DIR=/data/web/numba-cache \
+    WEB_PORT=8090
+
+EXPOSE 8090
+CMD ["python", "-m", "mlm.web.app"]

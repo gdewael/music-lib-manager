@@ -33,6 +33,7 @@ download:
   preferred_codec: "opus"    # "keep" to skip transcoding
   max_filesize_mb: 200
   preserve_lossless: false   # true = don't transcode local_folder FLAC/WAV/AIFF/WV/APE files
+  search_duration_tolerance_seconds: 15.0   # SoundCloud→YouTube fallback: max length mismatch (or 10%, whichever is larger)
 
 dedup:
   fingerprint_match_threshold: 0.85

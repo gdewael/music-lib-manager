@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>mlm · music library</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><circle cx='9' cy='22' r='5' fill='%23222'/><circle cx='23' cy='10' r='4' fill='%232f6fdb'/><circle cx='22' cy='23' r='3' fill='%23f07a1a'/></svg>">
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand"><span class="logo"></span>mlm</div>
+  <nav class="tabs" role="tablist">
+    <button role="tab" data-tab="map">Music map</button>
+    <button role="tab" data-tab="library">Library</button>
+    <button role="tab" data-tab="config">Config</button>
+  </nav>
+  <div class="spacer"></div>
+  <div class="worker" id="worker-pill" title="mlm worker status"><span class="dot"></span><span class="label">…</span></div>
+  <a class="btn primary" id="navidrome-link" href="#" target="_blank" rel="noopener">Open Navidrome ↗</a>
+</header>
+
+<main>
+  <!-- ======================================================== MAP -->
+  <section class="tab-panel" id="tab-map" hidden>
+    <div class="map-wrap">
+      <canvas id="map-canvas" aria-label="Music map: every song as a dot, positioned by similarity of sound"></canvas>
+      <div class="map-toolbar">
+        <div class="search">
+          <input id="map-search" type="search" placeholder="Find a song or artist…" autocomplete="off">
+          <ul id="map-search-results" class="dropdown" hidden></ul>
+        </div>
+        <div class="zoom">
+          <button class="icon" id="zoom-in" title="Zoom in">+</button>
+          <button class="icon" id="zoom-out" title="Zoom out">−</button>
+          <button class="icon" id="zoom-reset" title="Fit all">⤢</button>
+        </div>
+      </div>
+      <aside class="legend" id="legend">
+        <div class="legend-head">
+          <strong>Top genres</strong>
+          <span><span class="muted" id="legend-n"></span><button id="legend-toggle" title="Show/hide the legend">Hide</button></span>
+        </div>
+        <ul id="legend-list"></ul>
+        <div class="legend-foot">
+          <span class="muted" id="map-meta"></span>
+          <button class="link" id="map-recompute">Recompute</button>
+        </div>
+      </aside>
+      <div class="tooltip" id="map-tooltip" hidden></div>
+      <div class="popup" id="map-popup" hidden></div>
+      <div class="map-empty" id="map-empty" hidden></div>
+      <div class="map-hint muted">Scroll to zoom · drag to pan · click a dot</div>
+    </div>
+  </section>
+
+  <!-- ==================================================== LIBRARY -->
+  <section class="tab-panel" id="tab-library" hidden>
+    <div class="page">
+      <div class="page-head">
+        <div>
+          <h1>Library</h1>
+          <p class="muted">Wrong song downloaded? Open a track, check it with the player, then paste the right URL. The worker re-downloads it, re-analyses it and swaps the file in place, so Navidrome keeps the same track and your playlists don't change.</p>
+        </div>
+      </div>
+
+      <div class="cards" id="jobs-card" hidden>
+        <h2>Manual jobs</h2>
+        <ul class="jobs" id="jobs-list"></ul>
+      </div>
+
+      <div class="toolbar">
+        <input id="lib-search" type="search" placeholder="Search artist, title or file…" autocomplete="off">
+        <select id="lib-sort">
+          <option value="added">Newest first</option>
+          <option value="artist">Artist</option>
+          <option value="title">Title</option>
+        </select>
+        <span class="muted" id="lib-count"></span>
+      </div>
+      <table class="tracks">
+        <thead><tr><th>Artist</th><th>Title</th><th class="hide-sm">Genre</th><th class="hide-sm">Source</th><th class="hide-sm">Added</th><th></th></tr></thead>
+        <tbody id="lib-rows"></tbody>
+      </table>
+      <div class="pager">
+        <button class="btn" id="lib-prev">← Prev</button>
+        <span id="lib-page" class="muted"></span>
+        <button class="btn" id="lib-next">Next →</button>
+      </div>
+
+      <details class="failed" id="failed-box">
+        <summary>Failed downloads <span class="badge" id="failed-count">0</span></summary>
+        <p class="muted">Items the downloader gave up on. <em>Retry</em> runs them again as-is; <em>Use URL</em> fetches the audio from a URL you give and otherwise runs the normal pipeline (dedup, tagging, playlist).</p>
+        <table class="tracks"><tbody id="failed-rows"></tbody></table>
+      </details>
+    </div>
+  </section>
+
+  <!-- ===================================================== CONFIG -->
+  <section class="tab-panel" id="tab-config" hidden>
+    <div class="page">
+      <div class="page-head">
+        <div>
+          <h1>Config</h1>
+          <p class="muted"><code id="cfg-path">config.yaml</code>. The worker reads it at startup, so use <em>Save &amp; restart</em> to apply changes. A restart waits for the current track to finish. Secrets (API keys, the Navidrome password) belong in <code>.env</code>, not here.</p>
+        </div>
+      </div>
+      <div class="editor">
+        <div class="gutter" id="cfg-gutter" aria-hidden="true"></div>
+        <textarea id="cfg-text" spellcheck="false" autocapitalize="off" autocomplete="off" wrap="off"></textarea>
+      </div>
+      <div class="cfg-status" id="cfg-status"></div>
+      <div class="actions">
+        <button class="btn" id="cfg-reload">Discard changes</button>
+        <button class="btn" id="cfg-validate">Validate</button>
+        <button class="btn" id="cfg-save">Save</button>
+        <button class="btn primary" id="cfg-save-restart">Save &amp; restart worker</button>
+        <span class="spacer"></span>
+        <button class="btn" id="worker-restart">Restart worker only</button>
+      </div>
+    </div>
+  </section>
+</main>
+
+<dialog id="track-dialog"></dialog>
+<div class="toast" id="toast" hidden></div>
+
+<script src="/static/app.js"></script>
+<script src="/static/map.js"></script>
+</body>
+</html>

@@ -94,9 +94,16 @@ def run_essentia(path: Path, config: EssentiaConfig) -> EssentiaResult:
                 line for line in proc.stderr.splitlines()
                 if line and not any(noise in line for noise in _TF_NOISE)
             ]
-            if real_errors:
-                logger.warning("Essentia failed for {}: {}", path.name, "\n".join(real_errors))
-                return EssentiaResult()
+            # Always warn on a nonzero exit, even if every stderr line happened to match a
+            # noise pattern (e.g. a real error mentioning the TensorflowPredict* algorithm
+            # name) — silently falling through here previously masked failures as "genre=—
+            # mood=—" with no warning logged anywhere.
+            logger.warning(
+                "Essentia failed for {} (exit {}): {}",
+                path.name, proc.returncode,
+                "\n".join(real_errors) if real_errors else proc.stderr[-2000:],
+            )
+            return EssentiaResult()
 
         # Read back what Essentia wrote so caller can forward them to the final file
         from mutagen import File as MutagenFile

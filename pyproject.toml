@@ -24,13 +24,16 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest"]
+web = ["fastapi", "uvicorn>=0.30", "umap-learn"]   # see Dockerfile.web
 
 [project.scripts]
 mlm = "mlm.main:main"
 mlm-import = "mlm.importer:main"
+mlm-web = "mlm.web.app:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/mlm"]
+artifacts = ["src/mlm/web/static/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

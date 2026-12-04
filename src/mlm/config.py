@@ -35,6 +35,10 @@ class DownloadConfig(BaseModel):
     # is copied through untouched instead of transcoded to preferred_codec. Off by default —
     # the unified pipeline transcodes everything the same way unless you opt out.
     preserve_lossless: bool = False
+    # YouTube-search fallback (SoundCloud DRM/Go+): a search result whose length differs from
+    # the SoundCloud original by more than max(this, 10% of the original) is rejected as a
+    # likely different version (extended mix, live take, music video with a long intro, ...).
+    search_duration_tolerance_seconds: float = 15.0
 
 
 class DedupConfig(BaseModel):

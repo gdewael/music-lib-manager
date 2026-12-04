@@ -6,11 +6,10 @@ from pathlib import Path
 
 import anthropic
 from loguru import logger
-from mutagen import File as MutagenFile
-from mutagen.id3 import ID3Tags
 from pydantic import BaseModel
 
 from ..config import LLMConfig
+from .tags import write_text_tags as _write_tags
 
 
 class _TagResult(BaseModel):
@@ -140,30 +139,6 @@ def _call_llm(info: dict, config: LLMConfig) -> tuple[list[str], str] | None:
     except Exception as e:
         logger.warning("LLM tagging failed ({}), using yt-dlp metadata", e)
         return None
-
-
-def _write_tags(path: Path, artists: list[str], title: str, albumartist: str, album: str) -> None:
-    audio = MutagenFile(path)
-    if audio is None:
-        raise RuntimeError(f"mutagen cannot open {path}")
-    if audio.tags is None:
-        audio.add_tags()
-
-    if isinstance(audio.tags, ID3Tags):
-        from mutagen.id3 import TALB, TPE1, TPE2, TIT2
-        # ID3 TPE1 stores multiple artists as null-separated values in one frame
-        audio.tags.add(TIT2(encoding=3, text=[title]))
-        audio.tags.add(TPE1(encoding=3, text=artists))
-        audio.tags.add(TPE2(encoding=3, text=[albumartist]))
-        audio.tags.add(TALB(encoding=3, text=[album]))
-    else:
-        # VorbisComment (Opus, OGG, FLAC): multiple ARTIST= lines
-        audio["TITLE"] = [title]
-        audio["ARTIST"] = artists
-        audio["ALBUMARTIST"] = [albumartist]
-        audio["ALBUM"] = [album]
-
-    audio.save()
 
 
 def _append_llm_log(entry: dict) -> None:

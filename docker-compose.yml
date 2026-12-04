@@ -7,8 +7,7 @@ services:
       - ${STAGING_DIR:-./staging}:/staging
       - ./config.yaml:/config.yaml:ro
       - mlm-db:/data
-      # Define mounts for any local_folder sources you want to include in the library.
-      # - /path/on/host/to/your/library:/external/my-library:ro
+      # Mounts for local_folder sources go in docker-compose.override.yml (see README).
     environment:
       - CONFIG_PATH=/config.yaml
       - DB_PATH=/data/mlm.db
@@ -25,6 +24,45 @@ services:
         max-file: "3"
     restart: unless-stopped
 
+  # Web UI: Navidrome link, config editor + worker restart, library fixes, music map.
+  # Talks to the worker only through the shared DBs and /data/control — no Docker socket.
+  web:
+    build:
+      context: .
+      dockerfile: Dockerfile.web
+    ports:
+      - "${WEB_PORT:-8090}:8090"   # LAN-facing — set WEB_PASSWORD in .env
+    volumes:
+      - ${MUSIC_ROOT:?Set MUSIC_ROOT in .env}:/music   # rw: replace/delete/tag-edit, playlists
+      - ./config.yaml:/config.yaml                     # rw: the config editor (written in place)
+      - mlm-db:/data                                   # shared with mlm: DB, heartbeat, restart flag
+    environment:
+      - CONFIG_PATH=/config.yaml
+      - DB_PATH=/data/mlm.db
+      - EMBEDDINGS_DB_PATH=/music/embeddings.db
+      - WEB_DATA_DIR=/data/web
+      - MAP_REFRESH_HOURS=${MAP_REFRESH_HOURS:-72}       # recompute the music map at most this often
+      - MAP_UMAP_N_NEIGHBORS=${MAP_UMAP_N_NEIGHBORS:-200}  # music-map UMAP settings, see .env.example
+      - MAP_UMAP_MIN_DIST=${MAP_UMAP_MIN_DIST:-0.5}
+      - MAP_UMAP_REPULSION=${MAP_UMAP_REPULSION:-0.1}
+      - MAP_UMAP_NEG_RATE=${MAP_UMAP_NEG_RATE:-2}
+      - WEB_USERNAME=${WEB_USERNAME:-admin}
+      - WEB_PASSWORD=${WEB_PASSWORD:-}
+      - NAVIDROME_PUBLIC_URL=${NAVIDROME_PUBLIC_URL:-}   # empty = http://<this host>:NAVIDROME_PORT
+      - NAVIDROME_PORT=${NAVIDROME_PORT:-4533}
+      - NAVIDROME_URL=${NAVIDROME_URL:-http://navidrome:4533}
+      - NAVIDROME_USERNAME=${NAVIDROME_USERNAME:-admin}
+      - NAVIDROME_PASSWORD=${NAVIDROME_PASSWORD:-}
+      - LOG_LEVEL=${LOG_LEVEL:-INFO}
+    # Idle ≈ 90 MB; the map subprocess peaks ≈ 1 GB on its very first run (numba JIT), ~0.5 GB after.
+    mem_limit: 1536m
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+    restart: unless-stopped
+
   navidrome:
     image: deluan/navidrome:latest
     ports:
@@ -33,6 +71,21 @@ services:
       - navidrome-data:/data
       - ${MUSIC_ROOT:?Set MUSIC_ROOT in .env}/library:/music/library:ro
       - ${MUSIC_ROOT:?Set MUSIC_ROOT in .env}/playlists:/music/playlists:ro
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+    restart: unless-stopped
+
+  caddy:
+    image: caddy:2-alpine
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+    ports:
+      - "127.0.0.1:${SUBSONIC_FUNNEL_PORT:-8080}:8080"   # loopback only — reached via `tailscale funnel`, not the LAN
+    depends_on:
+      - navidrome
     logging:
       driver: "json-file"
       options:

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import fcntl
 import os
 from pathlib import Path
 
@@ -23,20 +24,52 @@ def append_to_playlist(playlist_path: Path, track_path: Path, playlists_dir: Pat
     playlists_dir.mkdir(parents=True, exist_ok=True)
     rel = os.path.relpath(track_path, playlists_dir)
 
-    already_existed = playlist_path.exists()
-    existing: set[str] = set()
-    if already_existed:
+    # flock: the web UI rewrites playlists too (rewrite_playlists) from another process.
+    with open(playlist_path, "a+", encoding="utf-8") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        f.seek(0)
+        content = f.read()
         existing = {
-            line.strip() for line in playlist_path.read_text(encoding="utf-8").splitlines()
+            line.strip() for line in content.splitlines()
             if line.strip() and not line.startswith("#")
         }
-    if rel in existing:
-        return
-
-    with open(playlist_path, "a", encoding="utf-8") as f:
-        if not already_existed:
+        if rel in existing:
+            return
+        if not content:
             f.write("#EXTM3U\n")
+        elif not content.endswith("\n"):
+            f.write("\n")
         f.write(rel + "\n")
+
+
+def rewrite_playlists(playlists_dir: Path, old_path: Path, new_path: Path | None) -> int:
+    """Point every .m3u entry for `old_path` at `new_path` instead (None = drop the entry).
+    Rewrites in place under flock (same inode — never a temp-file swap), so it can't race
+    append_to_playlist() in the worker. Returns the number of playlists changed."""
+    if not playlists_dir.is_dir():
+        return 0
+    old_rel = os.path.relpath(old_path, playlists_dir)
+    new_rel = os.path.relpath(new_path, playlists_dir) if new_path is not None else None
+    changed = 0
+    for pl in sorted(playlists_dir.glob("*.m3u*")):
+        with open(pl, "r+", encoding="utf-8") as f:
+            fcntl.flock(f, fcntl.LOCK_EX)
+            lines = f.read().splitlines()
+            out: list[str] = []
+            hit = False
+            for line in lines:
+                if line.strip() == old_rel:
+                    hit = True
+                    if new_rel is not None and new_rel not in out:
+                        out.append(new_rel)
+                else:
+                    out.append(line)
+            if hit:
+                f.seek(0)
+                f.write("\n".join(out) + "\n")
+                f.truncate()
+                changed += 1
+    return changed
 
 
 def update_source_playlist(item: SourceItem, config: Config) -> None:

@@ -1,161 +1,105 @@
 # music-lib-manager (mlm)
 
-A manager for a self-hosted music library built from YouTube, SoundCloud, Spotify playlists, and pre-existing local collections.
-For every source, polls for changes and downloads (or copies) new tracks, dedupes them against the library, and tags them (mood/genre via Essentia, cleaned artist/title via Claude API).
-The resulting library is served through [Navidrome](https://www.navidrome.org/).
+Builds a self-hosted music library from YouTube, SoundCloud and Spotify playlists and local folders.
+It polls each source, downloads (or copies) new tracks, dedupes them by audio fingerprint, and tags them: genre/mood via Essentia, clean artist/title via Claude.
+The library is served by [Navidrome](https://www.navidrome.org/), with one playlist per source.
 
 > **Note:** This codebase is largely agent-assisted, proceed at own discretion.
 
 ## Prerequisites
 
-- Docker + Docker Compose v2 (`docker compose version`)
-- ~3GB RAM free for Essentia.
-- An [Anthropic Console](https://console.anthropic.com) account with an API key.
+- Docker + Docker Compose v2
+- ~3 GB free RAM (Essentia)
+- An [Anthropic Console](https://console.anthropic.com) API key
 
 ## Quick start
 
 ```bash
-cd music-lib-manager
-cp .env.example .env
-cp config.example.yaml config.yaml
-$EDITOR .env config.yaml       # see below for what to fill in
+cp .env.example .env                 # set MUSIC_ROOT, ANTHROPIC_API_KEY, passwords
+cp config.example.yaml config.yaml   # set your sources
+cp Caddyfile.example Caddyfile       # only edit it if you use remote access
 docker compose up -d --build
 ```
 
-Then, **one-time only**:
-Open `http://localhost:4533` and create the Navidrome admin account through its web UI.
-Use the *same* username/password as `NAVIDROME_USERNAME`/`NAVIDROME_PASSWORD` in `.env`.
+Then, once: open `http://localhost:4533` and create the Navidrome admin account with the same credentials as `NAVIDROME_USERNAME`/`NAVIDROME_PASSWORD` in `.env`.
 
-## Configuring `.env`
+## `.env`
 
-| Variable | What it does |
-|---|---|
-| `MUSIC_ROOT` | **Required.** Parent host directory — see layout below. |
-| `STAGING_DIR` | Scratch space for in-progress downloads. Safe to leave as `./staging`. |
-| `NAVIDROME_USERNAME` | Must match the admin account you create in Navidrome's web UI. Default `admin`. |
-| `NAVIDROME_PASSWORD` | Must match the admin account you create in Navidrome's web UI. |
-| `NAVIDROME_PORT` | Host port Navidrome's web UI/API is exposed on. Default `4533`. |
-| `NAVIDROME_URL` | Only needed if `mlm` should talk to a Navidrome instance other than the one this `docker-compose.yml` starts. Default `http://navidrome:4533` (the bundled service's internal address). |
-| `ANTHROPIC_API_KEY` | **Required.** Used to clean up artist/title tags via Claude Haiku. |
-| `LOG_LEVEL` | Optional — `DEBUG`/`INFO`/`WARNING`/`ERROR`. Default `INFO`. |
+| Variable | Default | Purpose |
+|---|---|---|
+| `MUSIC_ROOT` | **required** | Host folder holding `library/`, `playlists/` (one `.m3u` per source) and `embeddings.db` |
+| `ANTHROPIC_API_KEY` | **required** | Artist/title cleanup via Claude Haiku |
+| `NAVIDROME_USERNAME` / `NAVIDROME_PASSWORD` | `admin` / – | Navidrome admin account, used to trigger library scans |
+| `NAVIDROME_PORT` | `4533` | Navidrome host port |
+| `NAVIDROME_URL` | `http://navidrome:4533` | Only change to use a Navidrome outside this compose file |
+| `WEB_PORT` / `WEB_USERNAME` / `WEB_PASSWORD` | `8090` / `admin` / – | Web UI. **Set a password**: the UI can edit config and delete files |
+| `NAVIDROME_PUBLIC_URL` | `http://<host>:NAVIDROME_PORT` | Target of the web UI's *Open Navidrome* button |
+| `MAP_REFRESH_HOURS` | `72` | Music map is recomputed at most this often, and only if the library changed |
+| `MAP_UMAP_*` | see `.env.example` | Music-map layout tuning |
+| `SUBSONIC_FUNNEL_PORT` | `8080` | Loopback port for [remote access](#remote-access-via-tailscale-funnel) |
+| `STAGING_DIR` | `./staging` | Scratch space for in-progress downloads |
+| `LOG_LEVEL` | `INFO` | |
 
-### `MUSIC_ROOT` layout
+## `config.yaml`
 
-```
-$MUSIC_ROOT/
-├── library/       # flat folder where all music files land
-├── playlists/     # one .m3u per source, auto-imported by Navidrome as real playlists
-└── embeddings.db  # per-track Essentia embeddings
-```
+`config.example.yaml` has one source of each type: `youtube_playlist`, `soundcloud_likes`, `soundcloud_playlist`, `spotify_playlist`, `local_folder`.
+Keep the ones you need and add as many as you like. Each has a `url`, a `name` (also the Navidrome playlist name) and a `poll_interval_minutes`; every source is also polled on startup.
 
-## Configuring `config.yaml`
+- Private playlists aren't supported.
+- Tracks that are DRM-protected on SoundCloud, and all Spotify tracks, are found and downloaded from YouTube instead.
+- Everything is transcoded to Opus. Set `download.preserve_lossless: true` to keep lossless local files as-is.
 
-This is where your playlists (and any local folder) live.
-`config.example.yaml` has one of each source type, delete the ones you don't need, add as many as you want of each:
+Config changes take effect after `docker compose restart mlm`, or use the web UI's *Save & restart worker*.
+
+### Local folders
+
+A `local_folder` source runs an existing collection through the same pipeline; originals are never modified.
+Mount each folder read-only in `docker-compose.override.yml` (start from `docker-compose.override.example.yml`; it's gitignored and merged automatically):
 
 ```yaml
-sources:
-  - type: youtube_playlist
-    url: "https://www.youtube.com/playlist?list=PLxxx"
-    name: "My youtube playlist"
-    poll_interval_minutes: 60
-
-  - type: soundcloud_likes
-    url: "https://soundcloud.com/username/likes"
-    name: "My soundcloud likes"
-    poll_interval_minutes: 30
-
-  - type: soundcloud_playlist
-    url: "https://soundcloud.com/username/sets/my-set"
-    name: "Party music"
-    poll_interval_minutes: 120
-
-  - type: spotify_playlist
-    url: "https://open.spotify.com/playlist/xxx"
-    name: "Roadtrip music"
-    poll_interval_minutes: 120
-
-  - type: local_folder
-    url: "/external/my-library"    # must match a bind mount you add — see the section below
-    name: "My existing library"
-    poll_interval_minutes: 1440    # rescan for files added to the folder later
+services:
+  mlm:
+    volumes:
+      - /path/on/host/to/your/library:/external/my-library:ro
 ```
 
-`poll_interval_minutes` is how often mlm re-checks that source for new tracks.
-Every source is also polled once immediately on startup.
-Every source gets its own playlist in Navidrome, named after the `name` field (required)
+Then set that source's `url` to the container path, `/external/my-library`. Existing tags are not reused: files are retagged like any download.
 
->  **Note on DRM tracks**: A fair number of tracks may be DRM protected, making them impossible for `yt-dlp` to download them without involved work-arounds. Here, when soundcloud/spotify DRM protection is encountered for a track, a fallback search of is performed on youtube.
+## Web UI
 
-> **Note**: Private playlists are not supported
+`http://<host>:8090`
 
-## Configuring `docker-compose.yml`
+- **Music map**: every song placed by audio similarity (UMAP of its Essentia embedding), coloured by genre. Click a song to play it, see similar songs, or fix it.
+- **Library**: search and play tracks; replace a wrongly downloaded song from a URL (in place, so Navidrome keeps stars, play counts and playlists); edit tags; delete tracks; retry failed downloads.
+- **Config**: edit `config.yaml` with validation and backups, then restart the worker.
 
-Everything in it is driven from `.env`.
-The only things you should consider adding / changing:
-- Adding a `local_folder` source (see below).
-- Changing navidrome port (default `4533`)
+## Remote access via Tailscale Funnel
 
-## Adding or changing sources on the fly
+The `caddy` service exposes **only** Navidrome's Subsonic API (`/rest/*`) to the internet via [Tailscale Funnel](https://tailscale.com/kb/1223/funnel), behind an extra Basic Auth password. Everything else returns 404, and Navidrome's web UI stays LAN/tailnet-only. Caddy listens on `127.0.0.1` only.
 
-Sources are only read from `config.yaml` at startup — there's no hot-reload or API to add one without a restart.
-The restart itself is cheap:
+1. In Navidrome, create a dedicated **non-admin** user for remote clients.
+2. Hash a separate Basic Auth password and put it in `Caddyfile` in place of `<bcrypt hash>`:
+   ```bash
+   docker compose run --rm caddy caddy hash-password --plaintext 'your-strong-password'
+   ```
+3. `docker compose up -d`, then on the host:
+   ```bash
+   sudo tailscale funnel --bg 8080
+   tailscale funnel status          # shows your public https://<host>.<tailnet>.ts.net URL
+   ```
+4. In Symfonium (or another Subsonic client), use that URL with the non-admin user, and enable *Proxy Authentication → Send basic authentication headers* with `proxyuser` and the step 2 password.
+5. Check from outside your tailnet: `https://<host>.<tailnet>.ts.net/` should return 404, and `/rest/ping.view?u=USER&p=PASS&v=1.16.1&c=test` with Basic Auth should return `ok`.
+
+Turn it off with `sudo tailscale funnel --bg 8080 off`.
+Subsonic has no 2FA, so use strong, unique passwords and keep the images updated (`docker compose pull && docker compose up -d`).
+
+## Monitoring and troubleshooting
 
 ```bash
-$EDITOR config.yaml            # add/remove/edit a `sources:` entry
-docker compose restart mlm     # no rebuild needed — config.yaml is a live-mounted file
+docker compose logs -f mlm    # polls, downloads, tagging, errors
+docker compose logs -f web    # web UI, music map
 ```
 
-The new source starts polling immediately on restart (same as any source at startup).
-
-## Using a pre-existing local library
-
-A `local_folder` source watches a directory on the host and runs every file in it through the same pipeline as a fresh download: queued, deduplicated, tagged, and copied into `library/`.
-Every `local_folder` should have a bind mount defined for the docker container:
-
-```yaml
-# Add to mlm volumes in docker-compose.yml:
-- /path/on/host/to/your/library:/external/my-library:ro
-```
-
-Each folder you want watched needs its own mount line.
-Use `:ro` for read-only access: original files are never modified or moved, the files that end up in Navidrome are copies with potentially changed metadata (e.g. tags).
-
-```yaml
-# Add to config.yaml:
-- type: local_folder
-  url: "/external/my-library"   # the container-side path from the mount above, not the host path
-  name: "My existing library"
-  poll_interval_minutes: 1440   # rescan for files added to the folder later
-```
-
-> **Note**: Tags from local folder are not re-used. The copies are run through the tagging pipeline.
-
-> **Note**: Everything transcodes to Opus by default, including lossless FLAC/WAV. Set `download.preserve_lossless: true` in `config.yaml` to keep lossless files untouched.
-
-## Monitoring
-
-```bash
-docker compose logs -f mlm         # pipeline activity: polls, fetches, tags, errors
-docker compose ps                  # service status
-```
-
-## Troubleshooting
-
-- **A track never shows up**: check `docker compose logs mlm` for its URL — dedup
-  (already-owned), a failed YouTube fallback, or a download error are the usual causes.
-- **Tracks are tagged with raw, uncleaned titles**: check `docker compose logs mlm` for
-  `Anthropic API key is missing or invalid` — confirm `ANTHROPIC_API_KEY` is set in `.env`
-  and is a real Console key (not a claude.ai/Claude Code login). The pipeline degrades
-  gracefully on any API failure (falls back to the original title/uploader) rather than
-  failing the track, so this fails silently unless you check the logs.
-- **Tags look off for one track**: the LLM tagger isn't perfect, especially on titles
-  with no clear "Artist - Title" delimiter.
-- **Navidrome doesn't see new tracks**: it's triggered automatically after each
-  processed batch via the Subsonic API, but only if `NAVIDROME_URL`/`NAVIDROME_USERNAME`/
-  `NAVIDROME_PASSWORD` in `.env` are correct (see the one-time setup step above).
-  Navidrome also rescans on its own schedule regardless.
-- **A source's playlist is missing or incomplete**: playlists are written best-effort,
-  append-only, as items finish processing — check `docker compose logs mlm` for that
-  source's activity, and confirm `playlists_dir` in `config.yaml` matches where Navidrome
-  is looking (`$MUSIC_ROOT/playlists` by default).
+- **Track missing**: search the `mlm` logs for its URL. It was usually a duplicate, a failed YouTube fallback, or a download error.
+- **Raw, uncleaned titles**: look for `Anthropic API key is missing or invalid`. The key must be a Console key, not a claude.ai login. API failures fall back to the original title silently.
+- **Navidrome doesn't see new tracks**: check the `NAVIDROME_*` credentials. Navidrome also rescans on its own schedule.

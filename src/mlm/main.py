@@ -2,13 +2,16 @@ from __future__ import annotations
 
 import os
 import signal
+import sys
 import threading
+import time
 from datetime import datetime
 from pathlib import Path
 
 from apscheduler.schedulers.background import BackgroundScheduler
 from loguru import logger
 
+from . import control
 from .config import Config, load_config
 from .db import SourceItem, init_db
 from .embeddings_db import init_embeddings_db
@@ -64,6 +67,22 @@ def _poll_and_process(source: BaseSource, config: Config, navidrome: NavidromeCl
         _worker_lock.release()
 
 
+def _run_manual_jobs(config: Config, navidrome: NavidromeClient) -> None:
+    """Pick up fixes requested from the web UI while the worker is otherwise idle (when it's
+    busy, process_pending() runs them between items itself)."""
+    from .db import ManualJob
+
+    if not ManualJob.select().where(ManualJob.status == "pending").exists():
+        return
+    if not _worker_lock.acquire(blocking=False):
+        return
+    try:
+        if process_pending(config):
+            navidrome.trigger_scan()
+    finally:
+        _worker_lock.release()
+
+
 def setup(config_path: str, db_path: str) -> Config:
     """Load config, create working directories, and open the DB. Safe to call once per process."""
     configure_logging()
@@ -76,6 +95,7 @@ def setup(config_path: str, db_path: str) -> Config:
 
     init_db(db_path)
     logger.info("Database ready at {}", db_path)
+    control.recover_interrupted(Path(config.staging_dir))
 
     embeddings_db_path = os.environ.get("EMBEDDINGS_DB_PATH", "/music/embeddings.db")
     Path(embeddings_db_path).parent.mkdir(parents=True, exist_ok=True)
@@ -115,16 +135,50 @@ def serve(config: Config) -> None:
             coalesce=True,
         )
 
+    scheduler.add_job(
+        _run_manual_jobs,
+        trigger="interval",
+        seconds=15,
+        args=[config, navidrome],
+        id="manual-jobs",
+        max_instances=1,
+        coalesce=True,
+    )
+
+    control.consume_restart_request()  # a stale request from before this start is moot
     scheduler.start()
     logger.info("Started with {} source(s). Ctrl-C to stop.", len(sources))
 
+    started_at = time.time()
     stop = threading.Event()
     signal.signal(signal.SIGTERM, lambda *_: stop.set())
     signal.signal(signal.SIGINT, lambda *_: stop.set())
-    stop.wait()
 
+    restart = False
+    while not stop.wait(5):
+        control.write_heartbeat(started_at, busy=_worker_lock.locked())
+        if control.consume_restart_request():
+            restart = True
+            break
+
+    control.stopping.set()
+    if restart:
+        # Requested from the web UI (e.g. after a config edit). Let the current track finish
+        # (bounded), then exit — Docker's `restart: unless-stopped` starts a fresh process
+        # that re-reads config.yaml. Anything still cut off is requeued at startup.
+        logger.info("Restart requested — waiting for the current track to finish (max 10 min)")
+        control.write_heartbeat(started_at, busy=_worker_lock.locked(), state="restarting")
+        scheduler.pause()
+        if not _worker_lock.acquire(timeout=600):
+            logger.warning("Current track still running after 10 min — restarting anyway")
     scheduler.shutdown(wait=False)
+    control.write_heartbeat(started_at, busy=False, state="stopped")
     logger.info("Shutdown complete")
+    if restart:
+        # os._exit: don't wait on a possibly still-running worker thread.
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os._exit(0)
 
 
 def main() -> None:

@@ -64,14 +64,18 @@ def download_track(
     except Exception as e:
         if "soundcloud.com" not in url or not title:
             raise
-        uploader = uploader or _soundcloud_oembed_author(url)
+        page_author, expected_duration = _soundcloud_page_meta(url)
+        uploader = uploader or page_author or _soundcloud_oembed_author(url)
         logger.warning(
-            "SoundCloud download failed ({}). Falling back to YouTube search for: {} — {}",
+            "SoundCloud download failed ({}). Falling back to YouTube search for: {} — {} ({})",
             e, uploader, title,
+            f"{expected_duration:.0f}s" if expected_duration else "length unknown",
         )
         _clear_dir(track_dir)
         try:
-            return _search_and_download(track_dir, config, title, uploader)
+            return _search_and_download(
+                track_dir, config, title, uploader, expected_duration=expected_duration
+            )
         except Exception as fallback_e:
             raise RuntimeError(
                 f"SoundCloud download failed ({e}); YouTube fallback also failed ({fallback_e})"
@@ -107,7 +111,11 @@ def copy_local_track(path: Path, staging_dir: Path) -> DownloadResult:
 
 
 def _search_and_download(
-    track_dir: Path, config: DownloadConfig, title: str, uploader: str
+    track_dir: Path,
+    config: DownloadConfig,
+    title: str,
+    uploader: str,
+    expected_duration: float | None = None,
 ) -> DownloadResult:
     """
     Resolve (uploader, title) to a concrete YouTube video and download it. The caller's
@@ -116,10 +124,22 @@ def _search_and_download(
     are frequently mistitled reposts. But only after confirming the *audio* we're about to
     grab plausibly matches — a "- Topic" channel result that's some other song by the same
     artist would otherwise get force-labeled with the wrong title (see _resolve_search_url).
+
+    When `expected_duration` (seconds) is known, results whose length is too far off are
+    discarded before title scoring — see _duration_tolerance.
     """
     query = f"{uploader} {title}".strip() if uploader else title
-    resolved = _resolve_search_url(query)
+    tolerance = (
+        _duration_tolerance(expected_duration, config.search_duration_tolerance_seconds)
+        if expected_duration else None
+    )
+    resolved = _resolve_search_url(query, expected_duration, tolerance)
     if resolved is None:
+        if expected_duration:
+            raise RuntimeError(
+                f"No YouTube search result for {query!r} within ±{tolerance:.0f}s of the "
+                f"original length ({expected_duration:.0f}s)"
+            )
         raise RuntimeError(f"No YouTube search results for: {query!r}")
 
     resolved_url, similarity = resolved
@@ -149,7 +169,16 @@ def _title_similarity(query: str, candidate_title: str) -> float:
     ).ratio()
 
 
-def _resolve_search_url(query: str) -> tuple[str, float] | None:
+def _duration_tolerance(expected: float, min_seconds: float) -> float:
+    """Allowed |candidate - expected| length gap: a fixed floor, or 10% for long tracks."""
+    return max(min_seconds, 0.10 * expected)
+
+
+def _resolve_search_url(
+    query: str,
+    expected_duration: float | None = None,
+    tolerance: float | None = None,
+) -> tuple[str, float] | None:
     """
     Resolve `query` to a concrete YouTube video URL. Search ranking is noisy — the top hit
     can be a mistitled reupload, or worse, a different song entirely by the same artist — so
@@ -159,8 +188,16 @@ def _resolve_search_url(query: str) -> tuple[str, float] | None:
     _initial_tags) — it no longer wins outright just for being a Topic upload, which is what
     previously let a same-artist-wrong-song Topic result through unchecked.
 
+    With `expected_duration` + `tolerance`, candidates whose (known) length is outside the
+    tolerance are dropped up front, and among equally-good title matches the closest length
+    wins. A larger result window is searched then, since the right-length version is often
+    not in the top 5 (music videos with intros, extended mixes, live takes rank high).
+    Candidates with no reported length are kept, but rank after ones with a matching length.
+
     Returns (url, similarity) so the caller can decide whether to trust a weak match.
     """
+    check_duration = bool(expected_duration and tolerance is not None)
+    n_results = 10 if check_duration else 5
     try:
         opts = {
             "quiet": True,
@@ -169,25 +206,59 @@ def _resolve_search_url(query: str) -> tuple[str, float] | None:
             "extract_flat": "in_playlist",
         }
         with yt_dlp.YoutubeDL(opts) as ydl:
-            info = ydl.extract_info(f"ytsearch5:{query}", download=False)
+            info = ydl.extract_info(f"ytsearch{n_results}:{query}", download=False)
             entries = [e for e in (info.get("entries") or []) if e]
-            if not entries:
-                return None
-
-            scored = [(e, _title_similarity(query, e.get("title") or "")) for e in entries]
-            best_score = max(s for _, s in scored)
-            # Prefer a Topic upload only among near-best matches, not unconditionally.
-            near_best = [e for e, s in scored if s >= best_score - 0.05]
-            topic_entry = next(
-                (e for e in near_best if (e.get("uploader") or e.get("channel") or "").endswith(" - Topic")),
-                None,
-            )
-            best_entry = topic_entry or near_best[0]
-            url = best_entry.get("url") or best_entry.get("webpage_url")
-            return (url, best_score) if url else None
     except Exception as e:
         logger.debug("YouTube search resolve failed for {!r}: {}", query, e)
         return None
+    return _pick_search_entry(query, entries, expected_duration if check_duration else None, tolerance)
+
+
+def _duration_gap(entry: dict, expected: float) -> float | None:
+    d = entry.get("duration")
+    return abs(float(d) - expected) if isinstance(d, (int, float)) and d > 0 else None
+
+
+def _pick_search_entry(
+    query: str,
+    entries: list[dict],
+    expected_duration: float | None,
+    tolerance: float | None,
+) -> tuple[str, float] | None:
+    if expected_duration is not None and tolerance is not None:
+        kept = []
+        for e in entries:
+            gap = _duration_gap(e, expected_duration)
+            if gap is not None and gap > tolerance:
+                logger.debug(
+                    "Skipping YouTube result {!r}: length {}s vs expected {:.0f}s",
+                    e.get("title"), e.get("duration"), expected_duration,
+                )
+                continue
+            kept.append(e)
+        entries = kept
+    if not entries:
+        return None
+
+    scored = [(e, _title_similarity(query, e.get("title") or "")) for e in entries]
+    best_score = max(s for _, s in scored)
+    # Prefer a Topic upload only among near-best matches, not unconditionally.
+    near_best = [e for e, s in scored if s >= best_score - 0.05]
+    if expected_duration is not None:
+        # Closest known length first; unknown-length entries last. sorted() is stable, so
+        # search rank still breaks exact ties.
+        def _gap_key(e: dict) -> float:
+            g = _duration_gap(e, expected_duration)
+            return float("inf") if g is None else g
+
+        near_best.sort(key=_gap_key)
+    topic_entry = next(
+        (e for e in near_best if (e.get("uploader") or e.get("channel") or "").endswith(" - Topic")),
+        None,
+    )
+    best_entry = topic_entry or near_best[0]
+    url = best_entry.get("url") or best_entry.get("webpage_url")
+    return (url, best_score) if url else None
 
 
 def _download(url: str, track_dir: Path, config: DownloadConfig) -> DownloadResult:
@@ -232,6 +303,35 @@ def _download(url: str, track_dir: Path, config: DownloadConfig) -> DownloadResu
         info=info,
         thumbnail_path=thumbnail_path,
     )
+
+
+def _soundcloud_page_meta(url: str) -> tuple[str, float | None]:
+    """
+    (uploader display name, full track length in seconds) from the SoundCloud track page's
+    embedded `__sc_hydration` JSON. This works even for Go+/DRM tracks yt-dlp refuses to
+    process. Their `duration` is only the 30s preview snippet, so `full_duration` is
+    preferred. Returns ("", None) on any failure; the fallback then runs without a length check.
+    """
+    try:
+        import httpx
+
+        r = httpx.get(
+            url, follow_redirects=True, timeout=15, headers={"User-Agent": "Mozilla/5.0"}
+        )
+        r.raise_for_status()
+        m = re.search(r"window\.__sc_hydration\s*=\s*(\[.*?\]);\s*</script>", r.text, re.S)
+        if not m:
+            return "", None
+        for h in json.loads(m.group(1)):
+            if h.get("hydratable") != "sound":
+                continue
+            data = h.get("data") or {}
+            ms = data.get("full_duration") or data.get("duration")
+            author = ((data.get("user") or {}).get("username") or "").strip()
+            return author, (ms / 1000.0 if isinstance(ms, (int, float)) and ms > 0 else None)
+    except Exception as e:
+        logger.debug("SoundCloud page metadata lookup failed for {}: {}", url, e)
+    return "", None
 
 
 def _soundcloud_oembed_author(url: str) -> str:

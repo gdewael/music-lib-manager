@@ -1,6 +1,8 @@
 # Secrets / local config
 .env
 config.yaml
+Caddyfile
+docker-compose.override.yml
 
 # Runtime data
 .data/

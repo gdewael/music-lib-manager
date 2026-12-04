@@ -1,0 +1,7 @@
+# Copy to docker-compose.override.yml (gitignored) for machine-specific additions.
+# Docker Compose merges it into docker-compose.yml automatically.
+services:
+  mlm:
+    volumes:
+      # One bind mount per local_folder source in config.yaml; :ro keeps the originals untouched.
+      - /path/on/host/to/your/library:/external/my-library:ro

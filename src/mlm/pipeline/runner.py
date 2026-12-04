@@ -8,23 +8,30 @@ from pathlib import Path
 from loguru import logger
 
 from ..config import Config
+from ..control import stopping
 from ..db import LibraryTrack, SourceItem
 from ..embeddings_db import store_embedding
 from .analyze import run_essentia, write_essentia_tags
 from .artwork import embed_artwork
 from .download import DownloadResult, copy_local_track, download_track, transcode_to_preferred
 from .fingerprint import fingerprint_file, find_duplicate
+from .manual import run_pending_manual_jobs
 from .organize import move_to_library
 from .playlists import update_source_playlist
 from .replaygain import run_replaygain
 from .tagger import clean_and_tag
 
 
-def _fetch_raw(item: SourceItem, staging_dir: Path, config: Config) -> DownloadResult | None:
+def _fetch_raw(
+    item: SourceItem, staging_dir: Path, config: Config, url_override: str | None = None,
+) -> DownloadResult | None:
     """Get the item's audio into staging: copy for local_folder sources (original never
     touched), download-with-retry for everything else. Returns None on failure — caller
-    is responsible for marking the item as errored."""
-    if item.source_id.split(":", 1)[0] == "local_folder":
+    is responsible for marking the item as errored.
+
+    `url_override` (manual "ingest" jobs from the web UI): download from this URL instead
+    of item.url — item.url stays the source's own URL, so the poller still sees it as seen."""
+    if url_override is None and item.source_id.split(":", 1)[0] == "local_folder":
         try:
             return copy_local_track(Path(item.url), staging_dir)
         except Exception as e:
@@ -37,7 +44,7 @@ def _fetch_raw(item: SourceItem, staging_dir: Path, config: Config) -> DownloadR
     for attempt in range(1, 4):
         try:
             return download_track(
-                item.url, staging_dir, config.download, title=item.title, uploader=item.uploader
+                url_override or item.url, staging_dir, config.download, title=item.title, uploader=item.uploader
             )
         except Exception as e:
             if attempt < 3:
@@ -52,7 +59,7 @@ def _fetch_raw(item: SourceItem, staging_dir: Path, config: Config) -> DownloadR
     return None
 
 
-def process_item(item: SourceItem, config: Config) -> bool:
+def process_item(item: SourceItem, config: Config, url_override: str | None = None) -> bool:
     """Run the full pipeline for one queued item. Returns True on success."""
     staging_dir = Path(config.staging_dir)
     library_root = Path(config.library_root)
@@ -60,7 +67,7 @@ def process_item(item: SourceItem, config: Config) -> bool:
     item.status = "downloading"
     item.save()
 
-    result = _fetch_raw(item, staging_dir, config)
+    result = _fetch_raw(item, staging_dir, config, url_override)
     if result is None:
         return False
 
@@ -172,9 +179,13 @@ def process_item(item: SourceItem, config: Config) -> bool:
 def process_pending(config: Config) -> int:
     """Process all queued items in order, re-querying after each batch so items queued by a
     concurrently-running poll (which lost the race for _worker_lock) aren't stranded until
-    that source's next scheduled poll. Returns count successfully processed."""
-    successes = 0
-    while True:
+    that source's next scheduled poll. Returns count successfully processed (manual jobs
+    from the web UI that changed the library included). Caller holds the worker lock.
+
+    Manual jobs are run before each item, so a fix requested from the UI waits for at most
+    one track, not for a whole (possibly hours-long) import batch."""
+    successes = run_pending_manual_jobs(config)
+    while not stopping.is_set():
         queued = list(
             SourceItem.select()
             .where(SourceItem.status == "queued")
@@ -185,8 +196,15 @@ def process_pending(config: Config) -> int:
 
         logger.info("Processing {} queued item(s)", len(queued))
         for item in queued:
+            if stopping.is_set():
+                break
+            successes += run_pending_manual_jobs(config)
+            item = SourceItem.get_or_none(SourceItem.id == item.id)
+            if item is None or item.status != "queued":   # e.g. handled by an ingest job
+                continue
             if process_item(item, config):
                 successes += 1
+    return successes
 
 
 def _cleanup(directory: Path) -> None:

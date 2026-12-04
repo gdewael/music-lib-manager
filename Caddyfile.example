@@ -1,0 +1,11 @@
+:8080 {
+	route {
+		@subsonic path /rest/*
+		basicauth @subsonic {
+			# replace <bcrypt hash> — see README "Remote access via Tailscale Funnel"
+			proxyuser <bcrypt hash>
+		}
+		reverse_proxy @subsonic navidrome:4533
+		respond 404
+	}
+}
