@@ -7,9 +7,9 @@ name = "mlm"
 version = "0.1.0"
 requires-python = ">=3.11"
 dependencies = [
-    "yt-dlp",
+    "yt-dlp[default]",  # [default] pulls yt-dlp-ejs (YouTube JS challenge solver; needs deno, see Dockerfile)
     "mutagen",
-    "anthropic",
+    "anthropic==2.19.0",   # pinned: an unpinned rebuild silently broke tagging
     "pydantic>=2",
     "pydantic-settings>=2",
     "peewee",
@@ -29,6 +29,7 @@ web = ["fastapi", "uvicorn>=0.30", "umap-learn"]   # see Dockerfile.web
 [project.scripts]
 mlm = "mlm.main:main"
 mlm-import = "mlm.importer:main"
+mlm-retag = "mlm.retag:main"
 mlm-web = "mlm.web.app:main"
 
 [tool.hatch.build.targets.wheel]

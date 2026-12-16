@@ -55,6 +55,11 @@ COPY pyproject.toml .
 COPY src src
 RUN uv pip install --system --no-cache .
 
+# Deno: the JS runtime yt-dlp needs to solve YouTube's signature/n challenges. Without it
+# the default web clients get 403 on stream URLs, and the android client (the old
+# workaround) went SABR-only in Dec 2026 and returns no audio at all.
+RUN uv pip install --system --no-cache deno && deno --version
+
 ENV PYTHONUNBUFFERED=1
 
 CMD ["python", "-m", "mlm.main"]

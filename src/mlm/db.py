@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from datetime import datetime
 
 from peewee import (
@@ -89,9 +90,29 @@ class ManualJob(_Base):
         table_name = "manual_job"
 
 
+class PendingRetag(_Base):
+    """A track that went into the library with raw tags because the LLM call failed. Cleared
+    by `mlm-retag --apply` (mlm/retag.py). A table rather than a column on LibraryTrack, for
+    the same no-migration reason as ManualJob."""
+    library_track = ForeignKeyField(LibraryTrack, unique=True, backref="pending_retag", on_delete="CASCADE")
+    info = TextField()  # JSON: the title/uploader/description the LLM should have seen
+    created_at = DateTimeField(default=datetime.now)
+
+    class Meta:
+        table_name = "pending_retag"
+
+    @classmethod
+    def flag(cls, track: LibraryTrack, info: dict) -> None:
+        cls.replace(library_track=track, info=json.dumps({
+            "title": info.get("title") or "",
+            "uploader": info.get("uploader") or info.get("channel") or "",
+            "description": (info.get("description") or "")[:500],
+        }, ensure_ascii=False)).execute()
+
+
 def init_db(path: str) -> None:
     # timeout: the web UI (a second process) writes this DB too — wait for its locks
     # instead of failing with "database is locked".
     _db.init(path, timeout=30, pragmas={"journal_mode": "wal", "foreign_keys": 1})
     _db.connect(reuse_if_open=True)
-    _db.create_tables([SourceItem, LibraryTrack, ManualJob])
+    _db.create_tables([SourceItem, LibraryTrack, ManualJob, PendingRetag])

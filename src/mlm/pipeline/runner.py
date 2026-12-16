@@ -9,7 +9,7 @@ from loguru import logger
 
 from ..config import Config
 from ..control import stopping
-from ..db import LibraryTrack, SourceItem
+from ..db import LibraryTrack, PendingRetag, SourceItem
 from ..embeddings_db import store_embedding
 from .analyze import run_essentia, write_essentia_tags
 from .artwork import embed_artwork
@@ -114,7 +114,7 @@ def process_item(item: SourceItem, config: Config, url_override: str | None = No
         write_essentia_tags(result.audio_path, essentia_result.genre, essentia_result.mood)
 
         # --- LLM tagger: clean artist/title, write text tags ---
-        artist, title = clean_and_tag(result.audio_path, result.info, config.llm)
+        artist, title, llm_ok = clean_and_tag(result.audio_path, result.info, config.llm)
 
         # --- Cover art ---
         if result.thumbnail_path:
@@ -153,6 +153,13 @@ def process_item(item: SourceItem, config: Config, url_override: str | None = No
                 artist=artist,
                 title=title,
                 source_item=item,
+            )
+
+        if not llm_ok:
+            PendingRetag.flag(track, result.info)
+            logger.error(
+                "{} kept its raw tags — flagged, {} track(s) now waiting for `mlm-retag --apply`",
+                final_path.name, PendingRetag.select().count(),
             )
 
         _cleanup(result.raw_path.parent)

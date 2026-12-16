@@ -107,9 +107,6 @@ def _call_llm(info: dict, config: LLMConfig) -> tuple[list[str], str] | None:
             system=_SYSTEM_PROMPT,
             messages=[{"role": "user", "content": json.dumps(user_data, ensure_ascii=False)}],
             output_format=_TagResult,
-            # temperature isn't a named param on .parse() in this SDK version, but the
-            # underlying Messages API accepts it — extra_body passes it through raw.
-            extra_body={"temperature": 0.1},
         )
 
         result = response.parsed_output
@@ -121,23 +118,23 @@ def _call_llm(info: dict, config: LLMConfig) -> tuple[list[str], str] | None:
         if artists and title:
             return artists, title
 
-        logger.warning("LLM returned empty fields, falling back")
+        logger.error("LLM tagging failed (empty fields returned), using raw tags")
         return None
 
     except anthropic.AuthenticationError as e:
-        logger.error("Anthropic API key is missing or invalid ({}), using yt-dlp metadata", e)
+        logger.error("LLM tagging failed: Anthropic API key is missing or invalid ({}), using raw tags", e)
         return None
     except anthropic.RateLimitError as e:
-        logger.warning("Anthropic rate limit hit ({}), using yt-dlp metadata", e)
+        logger.error("LLM tagging failed: Anthropic rate limit hit ({}), using raw tags", e)
         return None
     except anthropic.APIStatusError as e:
-        logger.warning("Anthropic API error ({}), using yt-dlp metadata", e)
+        logger.error("LLM tagging failed: Anthropic API error ({}), using raw tags", e)
         return None
     except anthropic.APIConnectionError as e:
-        logger.warning("Could not reach Anthropic API ({}), using yt-dlp metadata", e)
+        logger.error("LLM tagging failed: could not reach Anthropic API ({}), using raw tags", e)
         return None
     except Exception as e:
-        logger.warning("LLM tagging failed ({}), using yt-dlp metadata", e)
+        logger.error("LLM tagging failed ({}), using raw tags", e)
         return None
 
 
@@ -152,11 +149,12 @@ def _append_llm_log(entry: dict) -> None:
         pass
 
 
-def clean_and_tag(path: Path, info: dict, config: LLMConfig) -> tuple[str, str]:
+def clean_and_tag(path: Path, info: dict, config: LLMConfig) -> tuple[str, str, bool]:
     """
     Try LLM cleaning, fall back to yt-dlp fields.
     Writes ARTIST (multi-valued), TITLE, ALBUMARTIST, ALBUM tags to the file.
-    Returns (artist_str, title) for filename/DB use — artist_str is artists joined with ', '.
+    Returns (artist_str, title, llm_ok) for filename/DB use — artist_str is artists joined
+    with ', '; llm_ok is False when the LLM failed and the tags are the raw ones.
     """
     initial_artist, initial_title = _initial_tags(info)
     artists: list[str] = [initial_artist]
@@ -193,4 +191,4 @@ def clean_and_tag(path: Path, info: dict, config: LLMConfig) -> tuple[str, str]:
     except Exception as e:
         logger.warning("Could not write tags to {}: {}", path.name, e)
 
-    return artists_str, title
+    return artists_str, title, llm_result is not None

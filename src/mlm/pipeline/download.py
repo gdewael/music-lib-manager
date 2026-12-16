@@ -264,9 +264,8 @@ def _pick_search_entry(
 def _download(url: str, track_dir: Path, config: DownloadConfig) -> DownloadResult:
     # Download native audio (prefer M4A — Essentia handles it; avoid WebM)
     ydl_opts: dict = {
-        # The android client (below) only ever exposes combined audio+video formats for
-        # some videos, not separate audio-only ones — "best" as a final fallback covers
-        # that case; ffmpeg strips the video track later regardless.
+        # Some YouTube clients only expose combined audio+video formats for some videos —
+        # "best" as a final fallback covers that; ffmpeg strips the video track later.
         "format": "bestaudio[ext=m4a]/bestaudio[ext=mp3]/bestaudio/best[ext=mp4]/best",
         "outtmpl": str(track_dir / "raw.%(ext)s"),
         "writeinfojson": True,
@@ -275,9 +274,9 @@ def _download(url: str, track_dir: Path, config: DownloadConfig) -> DownloadResu
         "no_warnings": True,
         "postprocessors": [{"key": "FFmpegMetadata", "add_metadata": True}],
         "ignoreerrors": False,
-        # YouTube's default web client intermittently 403s stream URLs (anti-bot
-        # throttling); the android client avoids that signature check entirely.
-        "extractor_args": {"youtube": {"player_client": ["android"]}},
+        # No player_client override: yt-dlp's own default client set tracks YouTube's
+        # changes. A hardcoded ["android"] broke in Dec 2026 when YouTube made that client
+        # SABR-only (no stream URLs → "Requested format is not available" for every video).
     }
     if config.max_filesize_mb:
         ydl_opts["max_filesize"] = config.max_filesize_mb * 1024 * 1024
